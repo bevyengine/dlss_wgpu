@@ -1,4 +1,8 @@
-use crate::{DlssSdk, nvsdk_ngx::*};
+use crate::{
+    DlssSdk,
+    feature::{FeatureHandle, LockedSdk},
+    nvsdk_ngx::*,
+};
 use std::{
     iter, ptr,
     sync::{Arc, Mutex},
@@ -12,9 +16,9 @@ use wgpu::{
 pub struct DlssRayReconstruction {
     upscaled_resolution: [u32; 2],
     render_resolution: [u32; 2],
+    feature_flags: DlssFeatureFlags,
     device: Device,
-    sdk: Arc<Mutex<DlssSdk>>,
-    feature: *mut NVSDK_NGX_Handle,
+    feature: Arc<FeatureHandle>,
 }
 
 impl DlssRayReconstruction {
@@ -39,7 +43,7 @@ impl DlssRayReconstruction {
             return Err(DlssError::UnsupportedParameter);
         }
 
-        let locked_sdk = sdk.lock().unwrap();
+        let locked_sdk = LockedSdk::lock(&sdk);
 
         let perf_quality_value = perf_quality_mode.as_perf_quality_value(upscaled_resolution);
 
@@ -49,7 +53,7 @@ impl DlssRayReconstruction {
         unsafe {
             let mut deprecated_sharpness = 0.0f32;
             check_ngx_result(NGX_DLSSD_GET_OPTIMAL_SETTINGS(
-                locked_sdk.parameters,
+                locked_sdk.parameters(),
                 upscaled_resolution[0],
                 upscaled_resolution[1],
                 perf_quality_value,
@@ -107,19 +111,23 @@ impl DlssRayReconstruction {
                     1,
                     1,
                     &mut feature,
-                    locked_sdk.parameters,
+                    locked_sdk.parameters(),
                     &mut create_params,
                 ))
             })?
         }
 
+        let feature = locked_sdk.new_feature(feature);
+        feature.keep_alive_until_done(&command_encoder, Vec::new());
+
+        drop(locked_sdk);
         queue.submit([command_encoder.finish()]);
 
         Ok(Self {
             upscaled_resolution,
             render_resolution: optimal_render_resolution,
+            feature_flags,
             device: device.clone(),
-            sdk: Arc::clone(&sdk),
             feature,
         })
     }
@@ -142,7 +150,7 @@ impl DlssRayReconstruction {
     ) -> Result<CommandBuffer, DlssError> {
         render_parameters.validate()?;
 
-        let sdk = self.sdk.lock().unwrap();
+        let (sdk, feature) = self.feature.lock();
 
         let partial_texture_size = render_parameters
             .partial_texture_size
@@ -353,16 +361,29 @@ impl DlssRayReconstruction {
                 .create_command_encoder(&CommandEncoderDescriptor {
                     label: Some("dlss_ray_reconstruction"),
                 });
+
         unsafe {
             dlss_command_encoder.as_hal_mut::<Vulkan, _, _>(|command_encoder| {
                 check_ngx_result(NGX_VULKAN_EVALUATE_DLSSD_EXT(
                     command_encoder.unwrap().raw_handle(),
-                    self.feature,
-                    sdk.parameters,
+                    feature,
+                    sdk.parameters(),
                     &mut eval_params,
                 ))
             })?;
+
+            mark_dlss_output_initialized(render_parameters.dlss_output, self.upscaled_resolution);
+            if let Some(dlss_output_alpha) = render_parameters.dlss_output_alpha
+                && self
+                    .feature_flags
+                    .contains(DlssFeatureFlags::AlphaUpscaling)
+            {
+                mark_dlss_output_initialized(dlss_output_alpha, self.upscaled_resolution);
+            }
         }
+
+        self.feature
+            .keep_alive_until_done(&dlss_command_encoder, render_parameters.keep_alive_list());
         Ok(dlss_command_encoder.finish())
     }
 
@@ -370,7 +391,7 @@ impl DlssRayReconstruction {
     pub fn suggested_jitter(&self, frame_number: u32, render_resolution: [u32; 2]) -> [f32; 2] {
         let ratio = self.upscaled_resolution[0] as f32 / render_resolution[0] as f32;
         let phase_count = ((8.0 * ratio * ratio) as u32).max(32);
-        let i = frame_number % phase_count;
+        let i = frame_number % phase_count + 1;
 
         [halton_sequence(i, 2) - 0.5, halton_sequence(i, 3) - 0.5]
     }
@@ -390,24 +411,6 @@ impl DlssRayReconstruction {
         self.render_resolution
     }
 }
-
-impl Drop for DlssRayReconstruction {
-    fn drop(&mut self) {
-        unsafe {
-            let hal_device = self.device.as_hal::<Vulkan>().unwrap();
-            hal_device
-                .raw_device()
-                .device_wait_idle()
-                .expect("Failed to wait for idle device when destroying DlssRayReconstruction");
-
-            check_ngx_result(NVSDK_NGX_VULKAN_ReleaseFeature(self.feature))
-                .expect("Failed to destroy DlssRayReconstruction feature");
-        }
-    }
-}
-
-unsafe impl Send for DlssRayReconstruction {}
-unsafe impl Sync for DlssRayReconstruction {}
 
 /// How roughness will be provided to [`DlssRayReconstruction`].
 pub enum DlssRayReconstructionRoughnessMode {
@@ -528,65 +531,64 @@ impl<'a> DlssRayReconstructionRenderParameters<'a> {
         Ok(())
     }
 
-    fn barrier_list(&self) -> impl Iterator<Item = TextureTransition<&'a Texture>> {
-        fn resource_barrier(texture_view: &TextureView) -> TextureTransition<&Texture> {
-            TextureTransition {
-                texture: texture_view.texture(),
-                selector: None,
-                state: TextureUses::RESOURCE,
-            }
+    fn texture_views(&self) -> impl Iterator<Item = (&'a TextureView, TextureUses)> {
+        fn input(view: &TextureView) -> (&TextureView, TextureUses) {
+            (view, TextureUses::RESOURCE)
         }
-
-        fn storage_barrier(texture_view: &TextureView) -> TextureTransition<&Texture> {
-            TextureTransition {
-                texture: texture_view.texture(),
-                selector: None,
-                state: TextureUses::STORAGE_READ_WRITE,
-            }
+        fn output(view: &TextureView) -> (&TextureView, TextureUses) {
+            (view, TextureUses::STORAGE_READ_WRITE)
         }
 
         [
-            Some(resource_barrier(self.diffuse_albedo)),
-            Some(resource_barrier(self.specular_albedo)),
-            Some(resource_barrier(self.normals)),
-            self.roughness.map(resource_barrier),
-            Some(resource_barrier(self.color)),
-            Some(resource_barrier(self.depth)),
-            Some(resource_barrier(self.motion_vectors)),
-            match &self.specular_guide {
-                DlssRayReconstructionSpecularGuide::SpecularMotionVectors(
-                    specular_motion_vectors,
-                ) => Some(resource_barrier(specular_motion_vectors)),
+            Some(input(self.diffuse_albedo)),
+            Some(input(self.specular_albedo)),
+            Some(input(self.normals)),
+            self.roughness.map(input),
+            Some(input(self.color)),
+            Some(input(self.depth)),
+            Some(input(self.motion_vectors)),
+            Some(input(match self.specular_guide {
+                DlssRayReconstructionSpecularGuide::SpecularMotionVectors(view) => view,
                 DlssRayReconstructionSpecularGuide::SpecularHitDistance {
-                    texture_view: specular_hit_distance,
-                    ..
-                } => Some(resource_barrier(specular_hit_distance)),
-            },
-            match &self.transparency_overlay {
+                    texture_view, ..
+                } => texture_view,
+            })),
+            match self.transparency_overlay {
                 Some(DlssRayReconstructionTransparencyOverlay::Premultiplied(layer)) => {
-                    Some(resource_barrier(layer))
+                    Some(input(layer))
                 }
                 Some(DlssRayReconstructionTransparencyOverlay::Separate { color, .. }) => {
-                    Some(resource_barrier(color))
+                    Some(input(color))
                 }
                 None => None,
             },
-            match &self.transparency_overlay {
+            match self.transparency_overlay {
                 Some(DlssRayReconstructionTransparencyOverlay::Separate { opacity, .. }) => {
-                    Some(resource_barrier(opacity))
+                    Some(input(opacity))
                 }
                 _ => None,
             },
-            self.color_before_transparency.map(resource_barrier),
-            self.screen_space_subsurface_scattering_guide
-                .map(resource_barrier),
-            self.depth_of_field_guide.map(resource_barrier),
-            self.responsivity_mask.map(resource_barrier),
-            self.alpha.map(resource_barrier),
-            Some(storage_barrier(self.dlss_output)),
-            self.dlss_output_alpha.map(storage_barrier),
+            self.color_before_transparency.map(input),
+            self.screen_space_subsurface_scattering_guide.map(input),
+            self.depth_of_field_guide.map(input),
+            self.responsivity_mask.map(input),
+            self.alpha.map(input),
+            Some(output(self.dlss_output)),
+            self.dlss_output_alpha.map(output),
         ]
         .into_iter()
         .flatten()
+    }
+
+    fn barrier_list(&self) -> impl Iterator<Item = TextureTransition<&'a Texture>> {
+        self.texture_views().map(|(view, state)| TextureTransition {
+            texture: view.texture(),
+            selector: None,
+            state,
+        })
+    }
+
+    fn keep_alive_list(&self) -> Vec<TextureView> {
+        self.texture_views().map(|(view, _)| view.clone()).collect()
     }
 }

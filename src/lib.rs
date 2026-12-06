@@ -54,6 +54,8 @@
 //! ```
 
 #[cfg(not(feature = "mock"))]
+mod feature;
+#[cfg(not(feature = "mock"))]
 mod feature_info;
 #[cfg(not(feature = "mock"))]
 mod initialization;

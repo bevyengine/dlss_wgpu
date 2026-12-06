@@ -247,6 +247,23 @@ pub fn texture_to_ngx(texture_view: &TextureView, adapter: &Adapter) -> NVSDK_NG
     }
 }
 
+/// Tells wgpu that DLSS wrote every texel of an output texture.
+///
+/// DLSS writes its outputs through raw Vulkan commands that wgpu doesn't track. Without this, wgpu would
+/// consider a texture that only DLSS has written to be uninitialized, and zero-clear it before its next use.
+pub unsafe fn mark_dlss_output_initialized(
+    texture_view: &TextureView,
+    upscaled_resolution: [u32; 2],
+) {
+    let texture = texture_view.texture();
+    if [texture.width(), texture.height()] == upscaled_resolution
+        && texture.mip_level_count() == 1
+        && texture.depth_or_array_layers() == 1
+    {
+        unsafe { texture.mark_externally_initialized() };
+    }
+}
+
 pub fn halton_sequence(mut index: u32, base: u32) -> f32 {
     let mut f = 1.0;
     let mut result = 0.0;
