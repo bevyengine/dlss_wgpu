@@ -4,6 +4,7 @@
 * Suggested jitter has been improved (`DlssSuperResolution` now uses at least 32 jitter phases)
 * Fix several build script issues
 * Fix several wgpu<>Vulkan interop bugs
+* Fix `DlssSdk::get_vram_allocated_bytes` to now include Ray Reconstruction's VRAM usage, not just Super Resolution's
 * `DlssSdk::get_vram_allocated_bytes` now takes `&Arc<Mutex<DlssSdk>>`
 
 # v6.0.1

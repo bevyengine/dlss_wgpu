@@ -72,15 +72,22 @@ impl DlssSdk {
         })))
     }
 
-    /// Returns the number of bytes of VRAM allocated by DLSS.
+    /// Returns the number of bytes of VRAM allocated by all DLSS features.
     pub fn get_vram_allocated_bytes(sdk: &Arc<Mutex<Self>>) -> Result<u64, DlssError> {
         let sdk = LockedSdk::lock(sdk);
 
-        let mut vram_allocated_bytes = 0;
-        check_ngx_result(unsafe {
-            NGX_DLSS_GET_STATS(sdk.parameters(), &mut vram_allocated_bytes)
-        })?;
-        Ok(vram_allocated_bytes)
+        let super_resolution_bytes = get_feature_vram_allocated_bytes(
+            &sdk,
+            NVSDK_NGX_Parameter_SuperSampling_Available,
+            NGX_DLSS_GET_STATS,
+        )?;
+        let ray_reconstruction_bytes = get_feature_vram_allocated_bytes(
+            &sdk,
+            NVSDK_NGX_Parameter_SuperSamplingDenoising_Available,
+            NGX_DLSSD_GET_STATS,
+        )?;
+
+        Ok(super_resolution_bytes + ray_reconstruction_bytes)
     }
 
     /// Releases the features waiting in the queue.
@@ -89,6 +96,32 @@ impl DlssSdk {
             feature.release(self);
         }
     }
+}
+
+/// Returns the number of bytes of VRAM allocated by one DLSS feature type.
+///
+/// Only queries the stats if NGX reports the feature available. If the feature is unavailable, return 0 bytes.
+fn get_feature_vram_allocated_bytes(
+    sdk: &LockedSdk,
+    available_parameter: &[u8],
+    get_stats: unsafe extern "C" fn(*mut NVSDK_NGX_Parameter, *mut u64) -> NVSDK_NGX_Result,
+) -> Result<u64, DlssError> {
+    let mut available = 0;
+    let reported = check_ngx_result(unsafe {
+        NVSDK_NGX_Parameter_GetI(
+            sdk.parameters(),
+            available_parameter.as_ptr().cast(),
+            &mut available,
+        )
+    })
+    .is_ok();
+    if !reported || available == 0 {
+        return Ok(0);
+    }
+
+    let mut vram_allocated_bytes = 0;
+    check_ngx_result(unsafe { get_stats(sdk.parameters(), &mut vram_allocated_bytes) })?;
+    Ok(vram_allocated_bytes)
 }
 
 fn check_for_updates(project_id: Uuid) {
