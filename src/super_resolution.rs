@@ -1,4 +1,8 @@
-use crate::{DlssSdk, nvsdk_ngx::*};
+use crate::{
+    DlssSdk,
+    feature::{FeatureHandle, LockedSdk},
+    nvsdk_ngx::*,
+};
 use std::{
     iter,
     ops::RangeInclusive,
@@ -17,8 +21,7 @@ pub struct DlssSuperResolution {
     min_render_resolution: [u32; 2],
     max_render_resolution: [u32; 2],
     device: Device,
-    sdk: Arc<Mutex<DlssSdk>>,
-    feature: *mut NVSDK_NGX_Handle,
+    feature: Arc<FeatureHandle>,
 }
 
 impl DlssSuperResolution {
@@ -35,7 +38,7 @@ impl DlssSuperResolution {
         device: &Device,
         queue: &Queue,
     ) -> Result<Self, DlssError> {
-        let locked_sdk = sdk.lock().unwrap();
+        let locked_sdk = LockedSdk::lock(&sdk);
 
         let perf_quality_value = perf_quality_mode.as_perf_quality_value(upscaled_resolution);
 
@@ -45,7 +48,7 @@ impl DlssSuperResolution {
         unsafe {
             let mut deprecated_sharpness = 0.0f32;
             check_ngx_result(NGX_DLSS_GET_OPTIMAL_SETTINGS(
-                locked_sdk.parameters,
+                locked_sdk.parameters(),
                 upscaled_resolution[0],
                 upscaled_resolution[1],
                 perf_quality_value,
@@ -88,12 +91,16 @@ impl DlssSuperResolution {
                     1,
                     1,
                     &mut feature,
-                    locked_sdk.parameters,
+                    locked_sdk.parameters(),
                     &mut create_params,
                 ))
             })?
         }
 
+        let feature = locked_sdk.new_feature(feature);
+        feature.keep_alive_until_done(&command_encoder, Vec::new());
+
+        drop(locked_sdk);
         queue.submit([command_encoder.finish()]);
 
         Ok(Self {
@@ -102,7 +109,6 @@ impl DlssSuperResolution {
             min_render_resolution,
             max_render_resolution,
             device: device.clone(),
-            sdk: Arc::clone(&sdk),
             feature,
         })
     }
@@ -125,7 +131,7 @@ impl DlssSuperResolution {
     ) -> Result<CommandBuffer, DlssError> {
         render_parameters.validate()?;
 
-        let sdk = self.sdk.lock().unwrap();
+        let (sdk, feature) = self.feature.lock();
 
         let partial_texture_size = render_parameters
             .partial_texture_size
@@ -204,24 +210,30 @@ impl DlssSuperResolution {
                 .create_command_encoder(&CommandEncoderDescriptor {
                     label: Some("dlss_super_resolution"),
                 });
+
         unsafe {
             dlss_command_encoder.as_hal_mut::<Vulkan, _, _>(|command_encoder| {
                 check_ngx_result(NGX_VULKAN_EVALUATE_DLSS_EXT(
                     command_encoder.unwrap().raw_handle(),
-                    self.feature,
-                    sdk.parameters,
+                    feature,
+                    sdk.parameters(),
                     &mut eval_params,
                 ))
             })?;
+
+            mark_dlss_output_initialized(render_parameters.dlss_output, self.upscaled_resolution);
         }
+
+        self.feature
+            .keep_alive_until_done(&dlss_command_encoder, render_parameters.keep_alive_list());
         Ok(dlss_command_encoder.finish())
     }
 
     /// Suggested subpixel camera jitter for a given frame.
     pub fn suggested_jitter(&self, frame_number: u32, render_resolution: [u32; 2]) -> [f32; 2] {
         let ratio = self.upscaled_resolution[0] as f32 / render_resolution[0] as f32;
-        let phase_count = (8.0 * ratio * ratio) as u32;
-        let i = frame_number % phase_count;
+        let phase_count = ((8.0 * ratio * ratio) as u32).max(32);
+        let i = frame_number % phase_count + 1;
 
         [halton_sequence(i, 2) - 0.5, halton_sequence(i, 3) - 0.5]
     }
@@ -246,24 +258,6 @@ impl DlssSuperResolution {
         self.min_render_resolution..=self.max_render_resolution
     }
 }
-
-impl Drop for DlssSuperResolution {
-    fn drop(&mut self) {
-        unsafe {
-            let hal_device = self.device.as_hal::<Vulkan>().unwrap();
-            hal_device
-                .raw_device()
-                .device_wait_idle()
-                .expect("Failed to wait for idle device when destroying DlssSuperResolution");
-
-            check_ngx_result(NVSDK_NGX_VULKAN_ReleaseFeature(self.feature))
-                .expect("Failed to destroy DlssSuperResolution feature");
-        }
-    }
-}
-
-unsafe impl Send for DlssSuperResolution {}
-unsafe impl Sync for DlssSuperResolution {}
 
 /// Inputs and output resources needed for rendering [`DlssSuperResolution`].
 pub struct DlssSuperResolutionRenderParameters<'a> {
@@ -308,33 +302,38 @@ impl<'a> DlssSuperResolutionRenderParameters<'a> {
         Ok(())
     }
 
-    fn barrier_list(&self) -> impl Iterator<Item = TextureTransition<&'a Texture>> {
-        fn resource_barrier(texture_view: &TextureView) -> TextureTransition<&Texture> {
-            TextureTransition {
-                texture: texture_view.texture(),
-                selector: None,
-                state: TextureUses::RESOURCE,
-            }
+    fn texture_views(&self) -> impl Iterator<Item = (&'a TextureView, TextureUses)> {
+        fn input(view: &TextureView) -> (&TextureView, TextureUses) {
+            (view, TextureUses::RESOURCE)
+        }
+        fn output(view: &TextureView) -> (&TextureView, TextureUses) {
+            (view, TextureUses::STORAGE_READ_WRITE)
         }
 
         [
-            Some(resource_barrier(self.color)),
-            Some(resource_barrier(self.depth)),
-            Some(resource_barrier(self.motion_vectors)),
-            match &self.exposure {
-                DlssSuperResolutionExposure::Manual { exposure, .. } => {
-                    Some(resource_barrier(exposure))
-                }
+            Some(input(self.color)),
+            Some(input(self.depth)),
+            Some(input(self.motion_vectors)),
+            match self.exposure {
+                DlssSuperResolutionExposure::Manual { exposure, .. } => Some(input(exposure)),
                 DlssSuperResolutionExposure::Automatic => None,
             },
-            self.bias.map(resource_barrier),
-            Some(TextureTransition {
-                texture: self.dlss_output.texture(),
-                selector: None,
-                state: TextureUses::STORAGE_READ_WRITE,
-            }),
+            self.bias.map(input),
+            Some(output(self.dlss_output)),
         ]
         .into_iter()
         .flatten()
+    }
+
+    fn barrier_list(&self) -> impl Iterator<Item = TextureTransition<&'a Texture>> {
+        self.texture_views().map(|(view, state)| TextureTransition {
+            texture: view.texture(),
+            selector: None,
+            state,
+        })
+    }
+
+    fn keep_alive_list(&self) -> Vec<TextureView> {
+        self.texture_views().map(|(view, _)| view.clone()).collect()
     }
 }

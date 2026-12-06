@@ -9,6 +9,8 @@ fn main() {
     }
 
     // Get SDK paths
+    println!("cargo:rerun-if-env-changed=DLSS_SDK");
+    println!("cargo:rerun-if-env-changed=VULKAN_SDK");
     let dlss_sdk = env::var("DLSS_SDK")
         .expect("DLSS_SDK environment variable not set. Consult the dlss_wgpu readme.");
     let vulkan_sdk = env::var("VULKAN_SDK").expect("VULKAN_SDK environment variable not set");
@@ -17,10 +19,10 @@ fn main() {
     // Determine platform info
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap();
     let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap();
-    let platform = if target_os == "windows" {
-        format!("Windows_{target_arch}")
-    } else {
-        format!("Linux_{target_arch}")
+    let platform = match target_os.as_str() {
+        "windows" => format!("Windows_{target_arch}"),
+        "linux" => format!("Linux_{target_arch}"),
+        _ => panic!("DLSS only supports Windows and Linux, not {target_os}."),
     };
     println!("cargo:rustc-env=DLSS_SDK_PLATFORM={platform}");
 
@@ -34,10 +36,16 @@ fn main() {
     }
     println!("cargo:rustc-link-search=native={lib_dir}");
     if target_os == "windows" {
-        #[cfg(not(target_feature = "crt-static"))]
-        println!("cargo:rustc-link-lib=static=nvsdk_ngx_d");
-        #[cfg(target_feature = "crt-static")]
-        println!("cargo:rustc-link-lib=static=nvsdk_ngx_s");
+        let crt_static = env::var("CARGO_CFG_TARGET_FEATURE")
+            .is_ok_and(|features| features.split(',').any(|feature| feature == "crt-static"));
+        let ngx_lib = if crt_static {
+            "nvsdk_ngx_s"
+        } else {
+            "nvsdk_ngx_d"
+        };
+        println!("cargo:rustc-link-lib=static={ngx_lib}");
+        println!("cargo:rustc-link-lib=dylib=advapi32");
+        println!("cargo:rustc-link-lib=dylib=user32");
     } else {
         println!("cargo:rustc-link-lib=static=nvsdk_ngx");
         println!("cargo:rustc-link-lib=dylib=stdc++");
@@ -45,10 +53,11 @@ fn main() {
     }
 
     // Generate rust bindings
-    #[cfg(not(target_os = "windows"))]
-    let vulkan_sdk_include = "include";
-    #[cfg(target_os = "windows")]
-    let vulkan_sdk_include = "Include";
+    let vulkan_sdk_include = if Path::new(&format!("{vulkan_sdk}/Include")).is_dir() {
+        "Include"
+    } else {
+        "include"
+    };
     bindgen::Builder::default()
         .header(format!("{}/src/wrapper.h", env!("CARGO_MANIFEST_DIR")))
         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))

@@ -1,9 +1,16 @@
-# v6.0.1
+# v7.0.0
+* Upgrade to wgpu 31
+* Bump DLSS SDK to v310.9.16
+* Suggested jitter has been improved (`DlssSuperResolution` now uses at least 32 jitter phases)
+* Fix several build script issues
+* Fix several wgpu<>Vulkan interop bugs
+* Fix `DlssSdk::get_vram_allocated_bytes` to now include Ray Reconstruction's VRAM usage, not just Super Resolution's
+* `DlssSdk::get_vram_allocated_bytes` now takes `&Arc<Mutex<DlssSdk>>`
 
+# v6.0.1
 * Fix `DlssSuperResolution::render_resolution` returning the minimum render resolution instead of the optimal one for the chosen quality mode
 
 # v6.0.0
-
 * Bump DLSS SDK to v310.9.1
 * Add support for aarch64 on Linux and Windows
 * Add `transparency_overlay`, `color_before_transparency`, `depth_of_field_guide`, `responsivity_mask`, `alpha`, and `dlss_output_alpha` to `DlssRayReconstructionRenderParameters`
@@ -13,7 +20,6 @@
 * Add DlssError::Unknown
 
 # v5.0.0
-
 * Upgrade to wgpu 30
 * Bump DLSS SDK to v310.7.0
 

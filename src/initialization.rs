@@ -1,5 +1,12 @@
 use crate::{feature_info::with_feature_info, nvsdk_ngx::*};
-use ash::{Entry, vk::PhysicalDevice};
+use ash::{
+    Entry,
+    vk::{
+        self, BaseInStructure, DeviceCreateInfo, PhysicalDevice,
+        PhysicalDeviceBufferDeviceAddressFeatures, PhysicalDeviceBufferDeviceAddressFeaturesEXT,
+        PhysicalDeviceFeatures2, StructureType,
+    },
+};
 use std::{ffi::CStr, ptr, slice};
 use uuid::Uuid;
 use wgpu::{
@@ -54,7 +61,7 @@ pub fn register_instance_extensions(
         NVSDK_NGX_Feature_NVSDK_NGX_Feature_SuperSampling,
         args.entry,
     ) {
-        Ok((extensions, true)) => args.extensions.extend(extensions),
+        Ok((extensions, true)) => add_extensions(args.extensions, extensions),
         Ok((_, false)) => feature_support.super_resolution_supported = false,
         Err(err) => result = Err(err),
     };
@@ -63,7 +70,7 @@ pub fn register_instance_extensions(
         NVSDK_NGX_Feature_NVSDK_NGX_Feature_RayReconstruction,
         args.entry,
     ) {
-        Ok((extensions, true)) => args.extensions.extend(extensions),
+        Ok((extensions, true)) => add_extensions(args.extensions, extensions),
         Ok((_, false)) => feature_support.ray_reconstruction_supported = false,
         Err(err) => result = Err(err),
     };
@@ -106,7 +113,7 @@ pub fn request_device(
     }
 }
 
-/// Call this inside of [`wgpu::hal::vulkan::Instance::init_with_callback`] to register wgpu instance extensions
+/// Call this inside of [`wgpu::hal::vulkan::Adapter::open_with_callback`] to register wgpu device extensions
 /// necessary for DLSS.
 pub fn register_device_extensions(
     project_id: Uuid,
@@ -118,6 +125,8 @@ pub fn register_device_extensions(
     let raw_physical_device = raw_adapter.raw_physical_device();
     let mut result = Ok(());
 
+    let extension_count = args.extensions.len();
+
     match required_device_extensions(
         project_id,
         NVSDK_NGX_Feature_NVSDK_NGX_Feature_SuperSampling,
@@ -125,7 +134,7 @@ pub fn register_device_extensions(
         raw_instance.handle(),
         raw_physical_device,
     ) {
-        Ok((extensions, true)) => args.extensions.extend(extensions),
+        Ok((extensions, true)) => add_extensions(args.extensions, extensions),
         Ok((_, false)) => feature_support.super_resolution_supported = false,
         Err(err) => result = Err(err),
     };
@@ -137,11 +146,135 @@ pub fn register_device_extensions(
         raw_instance.handle(),
         raw_physical_device,
     ) {
-        Ok((extensions, true)) => args.extensions.extend(extensions),
+        Ok((extensions, true)) => add_extensions(args.extensions, extensions),
         Ok((_, false)) => feature_support.ray_reconstruction_supported = false,
         Err(err) => result = Err(err),
     };
+
+    enable_ngx_device_features(
+        args,
+        extension_count,
+        raw_instance,
+        raw_physical_device,
+        feature_support,
+    );
+
     result
+}
+
+/// NGX only reports the device extensions it needs, not the matching device features.
+/// We need to also enable the features for the extensions NGX added, from `first_ngx_extension` on.
+fn enable_ngx_device_features(
+    args: &mut CreateDeviceCallbackArgs,
+    first_ngx_extension: usize,
+    raw_instance: &ash::Instance,
+    raw_physical_device: PhysicalDevice,
+    feature_support: &mut FeatureSupport,
+) {
+    let khr = ash::khr::buffer_device_address::NAME;
+    let ext = ash::ext::buffer_device_address::NAME;
+
+    // Enabling both buffer device address extensions is invalid. KHR replaces EXT, so if KHR is already in the
+    // list (e.g. wgpu enabled it), drop the EXT one NGX asked for.
+    if args.extensions.contains(&khr) {
+        remove_ngx_extension(args, first_ngx_extension, ext);
+    }
+
+    // Whoever added an extension owns its feature, so only handle the ones NGX added
+    let added_by_ngx = &args.extensions[first_ngx_extension..];
+    let (extension, supported) = if added_by_ngx.contains(&khr) {
+        let mut features = PhysicalDeviceBufferDeviceAddressFeatures::default();
+        query_features(raw_instance, raw_physical_device, &mut features);
+        (khr, features.buffer_device_address == vk::TRUE)
+    } else if added_by_ngx.contains(&ext) {
+        let mut features = PhysicalDeviceBufferDeviceAddressFeaturesEXT::default();
+        query_features(raw_instance, raw_physical_device, &mut features);
+        (ext, features.buffer_device_address == vk::TRUE)
+    } else {
+        return;
+    };
+
+    if !supported {
+        // DLSS can't run without the feature, and wgpu would use the extension's device addresses anyway
+        // if it's enabled, so take it out again
+        remove_ngx_extension(args, first_ngx_extension, extension);
+        feature_support.super_resolution_supported = false;
+        feature_support.ray_reconstruction_supported = false;
+        return;
+    }
+
+    if chains_buffer_device_address_features(args.create_info) {
+        return;
+    }
+    if extension == khr {
+        chain_device_features(
+            args,
+            PhysicalDeviceBufferDeviceAddressFeatures::default().buffer_device_address(true),
+        );
+    } else {
+        chain_device_features(
+            args,
+            PhysicalDeviceBufferDeviceAddressFeaturesEXT::default().buffer_device_address(true),
+        );
+    }
+}
+
+/// Removes `extension` from the extensions NGX added, if it's there.
+fn remove_ngx_extension(
+    args: &mut CreateDeviceCallbackArgs,
+    first_ngx_extension: usize,
+    extension: &CStr,
+) {
+    if let Some(i) = args.extensions[first_ngx_extension..]
+        .iter()
+        .position(|added| *added == extension)
+    {
+        args.extensions.remove(first_ngx_extension + i);
+    }
+}
+
+/// Whether the pNext chain already has a struct that can enable `bufferDeviceAddress`.
+fn chains_buffer_device_address_features(create_info: &DeviceCreateInfo) -> bool {
+    let feature_structs = [
+        StructureType::PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES,
+        StructureType::PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES_EXT,
+        StructureType::PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+    ];
+    let mut next = create_info.p_next.cast::<BaseInStructure>();
+    while let Some(structure) = unsafe { next.as_ref() } {
+        if feature_structs.contains(&structure.s_type) {
+            return true;
+        }
+        next = structure.p_next;
+    }
+    false
+}
+
+/// Adds extensions that aren't already in the list (SR and RR can request the same ones).
+fn add_extensions(list: &mut Vec<&'static CStr>, extensions: impl Iterator<Item = &'static CStr>) {
+    for extension in extensions {
+        if !list.contains(&extension) {
+            list.push(extension);
+        }
+    }
+}
+
+fn query_features<T: ash::vk::ExtendsPhysicalDeviceFeatures2>(
+    raw_instance: &ash::Instance,
+    raw_physical_device: PhysicalDevice,
+    features: &mut T,
+) {
+    let mut features2 = PhysicalDeviceFeatures2::default().push_next(features);
+    unsafe { raw_instance.get_physical_device_features2(raw_physical_device, &mut features2) };
+}
+
+fn chain_device_features<T: ash::vk::ExtendsDeviceCreateInfo + 'static>(
+    args: &mut CreateDeviceCallbackArgs,
+    features: T,
+) {
+    // The pNext chain must outlive this callback, so leak a small struct to keep it alive
+    let features = Box::leak(Box::new(features));
+    *args.create_info = std::mem::take(args.create_info).push_next(features);
 }
 
 fn required_instance_extensions(
