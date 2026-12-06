@@ -50,7 +50,7 @@
 //!     .expect("Failed to render DLSS");
 //!
 //! // Submit render commands
-//! queue.submit([command_encoder.finsh(), dlss_command_buffer]);
+//! queue.submit([command_encoder.finish(), dlss_command_buffer]);
 //! ```
 
 #[cfg(not(feature = "mock"))]
