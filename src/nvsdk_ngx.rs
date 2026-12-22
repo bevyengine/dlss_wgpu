@@ -69,6 +69,77 @@ impl DlssPerfQualityMode {
     }
 }
 
+/// Which DLSS Super Resolution model to use, a hint that NGX may override (e.g. through the
+/// NVIDIA app). See the DLSS Programming Guide for what each preset is tuned for.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+pub enum DlssSuperResolutionPreset {
+    /// Let DLSS decide; may change with driver or DLSS updates.
+    #[default]
+    Default,
+    /// CNN model. Deprecated by NVIDIA, but cheaper than the transformer presets.
+    E,
+    /// CNN model for the performance modes. Deprecated by NVIDIA.
+    F,
+    /// Transformer model, similar to [`Self::K`] with slightly less ghosting but more flickering.
+    J,
+    /// Transformer model; the default for DLAA, Quality and Balanced. Best image quality, at a
+    /// higher cost.
+    K,
+    /// Transformer model; the default for Ultra Performance.
+    L,
+    /// Transformer model; the default for Performance.
+    M,
+}
+
+impl DlssSuperResolutionPreset {
+    fn as_preset_value(self) -> NVSDK_NGX_DLSS_Hint_Render_Preset {
+        match self {
+            Self::Default => {
+                NVSDK_NGX_DLSS_Hint_Render_Preset_NVSDK_NGX_DLSS_Hint_Render_Preset_Default
+            }
+            Self::E => NVSDK_NGX_DLSS_Hint_Render_Preset_NVSDK_NGX_DLSS_Hint_Render_Preset_E,
+            Self::F => NVSDK_NGX_DLSS_Hint_Render_Preset_NVSDK_NGX_DLSS_Hint_Render_Preset_F,
+            Self::J => NVSDK_NGX_DLSS_Hint_Render_Preset_NVSDK_NGX_DLSS_Hint_Render_Preset_J,
+            Self::K => NVSDK_NGX_DLSS_Hint_Render_Preset_NVSDK_NGX_DLSS_Hint_Render_Preset_K,
+            Self::L => NVSDK_NGX_DLSS_Hint_Render_Preset_NVSDK_NGX_DLSS_Hint_Render_Preset_L,
+            Self::M => NVSDK_NGX_DLSS_Hint_Render_Preset_NVSDK_NGX_DLSS_Hint_Render_Preset_M,
+        }
+    }
+
+    /// Set this preset for `perf_quality_value` on `parameters`, before creating the feature.
+    pub(crate) unsafe fn apply(
+        self,
+        parameters: *mut NVSDK_NGX_Parameter,
+        perf_quality_value: NVSDK_NGX_PerfQuality_Value,
+    ) {
+        let name: &[u8] = match perf_quality_value {
+            NVSDK_NGX_PerfQuality_Value_NVSDK_NGX_PerfQuality_Value_DLAA => {
+                NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA
+            }
+            NVSDK_NGX_PerfQuality_Value_NVSDK_NGX_PerfQuality_Value_UltraQuality => {
+                NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraQuality
+            }
+            NVSDK_NGX_PerfQuality_Value_NVSDK_NGX_PerfQuality_Value_MaxQuality => {
+                NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality
+            }
+            NVSDK_NGX_PerfQuality_Value_NVSDK_NGX_PerfQuality_Value_Balanced => {
+                NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Balanced
+            }
+            NVSDK_NGX_PerfQuality_Value_NVSDK_NGX_PerfQuality_Value_MaxPerf => {
+                NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Performance
+            }
+            _ => NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraPerformance,
+        };
+        // The parameters are shared by every feature of the SDK, so this always writes the
+        // preset, also the default, so that one feature's preset does not carry over to the next.
+        NVSDK_NGX_Parameter_SetUI(
+            parameters,
+            name.as_ptr().cast(),
+            self.as_preset_value() as _,
+        );
+    }
+}
+
 bitflags::bitflags! {
     /// Flags for creating a DLSS context.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
