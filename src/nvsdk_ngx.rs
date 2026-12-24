@@ -130,8 +130,7 @@ impl DlssSuperResolutionPreset {
             }
             _ => NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraPerformance,
         };
-        // The parameters are shared by every feature of the SDK, so this always writes the
-        // preset, also the default, so that one feature's preset does not carry over to the next.
+        // Set `Default` too. An earlier feature can leave its preset in the shared parameters.
         NVSDK_NGX_Parameter_SetUI(
             parameters,
             name.as_ptr().cast(),
