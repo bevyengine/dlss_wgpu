@@ -197,7 +197,7 @@ impl DlssRayReconstructionPreset {
             }
             _ => NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_UltraPerformance,
         };
-        // Always written, also the default: see `DlssSuperResolutionPreset::apply`.
+        // Set `Default` too. An earlier feature can leave its preset in the shared parameters.
         NVSDK_NGX_Parameter_SetUI(
             parameters,
             name.as_ptr().cast(),
