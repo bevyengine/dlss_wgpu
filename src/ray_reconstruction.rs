@@ -38,6 +38,34 @@ impl DlssRayReconstruction {
         device: &Device,
         queue: &Queue,
     ) -> Result<Self, DlssError> {
+        Self::new_with_preset(
+            upscaled_resolution,
+            perf_quality_mode,
+            DlssRayReconstructionPreset::Default,
+            feature_flags,
+            roughness_mode,
+            depth_mode,
+            sdk,
+            device,
+            queue,
+        )
+    }
+
+    /// Create a new [`DlssRayReconstruction`] object that asks DLSS for the model `preset`.
+    ///
+    /// See [`Self::new`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_preset(
+        upscaled_resolution: [u32; 2],
+        perf_quality_mode: DlssPerfQualityMode,
+        preset: DlssRayReconstructionPreset,
+        feature_flags: DlssFeatureFlags,
+        roughness_mode: DlssRayReconstructionRoughnessMode,
+        depth_mode: DlssRayReconstructionDepthMode,
+        sdk: Arc<Mutex<DlssSdk>>,
+        device: &Device,
+        queue: &Queue,
+    ) -> Result<Self, DlssError> {
         // Not supported by ray reconstruction
         if feature_flags.contains(DlssFeatureFlags::AutoExposure) {
             return Err(DlssError::UnsupportedParameter);
@@ -46,6 +74,7 @@ impl DlssRayReconstruction {
         let locked_sdk = LockedSdk::lock(&sdk);
 
         let perf_quality_value = perf_quality_mode.as_perf_quality_value(upscaled_resolution);
+        unsafe { preset.apply(locked_sdk.parameters(), perf_quality_value) };
 
         let mut optimal_render_resolution = [0, 0];
         let mut min_render_resolution = [0, 0];

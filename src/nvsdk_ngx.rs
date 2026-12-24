@@ -140,6 +140,72 @@ impl DlssSuperResolutionPreset {
     }
 }
 
+/// Which DLSS Ray Reconstruction model to use, a hint that NGX may override (e.g. through the
+/// NVIDIA app). See the DLSS Ray Reconstruction Integration Guide for details.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+pub enum DlssRayReconstructionPreset {
+    /// Let DLSS decide; may change with driver or DLSS updates.
+    #[default]
+    Default,
+    /// Transformer model.
+    D,
+    /// Newer transformer model than [`Self::D`].
+    E,
+    /// The default model as of DLSS 310.9.16.
+    F,
+}
+
+impl DlssRayReconstructionPreset {
+    fn as_preset_value(self) -> NVSDK_NGX_RayReconstruction_Hint_Render_Preset {
+        match self {
+            Self::Default => {
+                NVSDK_NGX_RayReconstruction_Hint_Render_Preset_NVSDK_NGX_RayReconstruction_Hint_Render_Preset_Default
+            }
+            Self::D => {
+                NVSDK_NGX_RayReconstruction_Hint_Render_Preset_NVSDK_NGX_RayReconstruction_Hint_Render_Preset_D
+            }
+            Self::E => {
+                NVSDK_NGX_RayReconstruction_Hint_Render_Preset_NVSDK_NGX_RayReconstruction_Hint_Render_Preset_E
+            }
+            Self::F => {
+                NVSDK_NGX_RayReconstruction_Hint_Render_Preset_NVSDK_NGX_RayReconstruction_Hint_Render_Preset_F
+            }
+        }
+    }
+
+    /// Set this preset for `perf_quality_value` on `parameters`, before creating the feature.
+    pub(crate) unsafe fn apply(
+        self,
+        parameters: *mut NVSDK_NGX_Parameter,
+        perf_quality_value: NVSDK_NGX_PerfQuality_Value,
+    ) {
+        let name: &[u8] = match perf_quality_value {
+            NVSDK_NGX_PerfQuality_Value_NVSDK_NGX_PerfQuality_Value_DLAA => {
+                NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_DLAA
+            }
+            NVSDK_NGX_PerfQuality_Value_NVSDK_NGX_PerfQuality_Value_UltraQuality => {
+                NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_UltraQuality
+            }
+            NVSDK_NGX_PerfQuality_Value_NVSDK_NGX_PerfQuality_Value_MaxQuality => {
+                NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_Quality
+            }
+            NVSDK_NGX_PerfQuality_Value_NVSDK_NGX_PerfQuality_Value_Balanced => {
+                NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_Balanced
+            }
+            NVSDK_NGX_PerfQuality_Value_NVSDK_NGX_PerfQuality_Value_MaxPerf => {
+                NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_Performance
+            }
+            _ => NVSDK_NGX_Parameter_RayReconstruction_Hint_Render_Preset_UltraPerformance,
+        };
+        // Always written, also the default: see `DlssSuperResolutionPreset::apply`.
+        NVSDK_NGX_Parameter_SetUI(
+            parameters,
+            name.as_ptr().cast(),
+            self.as_preset_value() as _,
+        );
+    }
+}
+
 bitflags::bitflags! {
     /// Flags for creating a DLSS context.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
