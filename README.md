@@ -6,6 +6,7 @@ A wrapper for using [DLSS](https://www.nvidia.com/en-us/geforce/technologies/dls
 
 | dlss_wgpu |   dlss    | wgpu  |
 | :-------: | :-------: | :---: |
+|  v7.1.0   | v310.9.16 |  v31  |
 |  v7.0.0   | v310.9.16 |  v31  |
 |  v6.0.1   | v310.9.1  |  v30  |
 |  v6.0.0   | v310.9.1  |  v30  |
