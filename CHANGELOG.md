@@ -1,3 +1,7 @@
+# v7.1.0
+* Add `DlssSuperResolutionPreset` and `DlssSuperResolution::new_with_preset` to choose the DLSS Super Resolution model
+* Add `DlssRayReconstructionPreset` and `DlssRayReconstruction::new_with_preset` to choose the DLSS Ray Reconstruction model
+
 # v7.0.0
 * Upgrade to wgpu 31
 * Bump DLSS SDK to v310.9.16

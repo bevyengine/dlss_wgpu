@@ -38,9 +38,33 @@ impl DlssSuperResolution {
         device: &Device,
         queue: &Queue,
     ) -> Result<Self, DlssError> {
+        Self::new_with_preset(
+            upscaled_resolution,
+            perf_quality_mode,
+            DlssSuperResolutionPreset::Default,
+            feature_flags,
+            sdk,
+            device,
+            queue,
+        )
+    }
+
+    /// Create a new [`DlssSuperResolution`] object that asks DLSS for the model `preset`.
+    ///
+    /// See [`Self::new`].
+    pub fn new_with_preset(
+        upscaled_resolution: [u32; 2],
+        perf_quality_mode: DlssPerfQualityMode,
+        preset: DlssSuperResolutionPreset,
+        feature_flags: DlssFeatureFlags,
+        sdk: Arc<Mutex<DlssSdk>>,
+        device: &Device,
+        queue: &Queue,
+    ) -> Result<Self, DlssError> {
         let locked_sdk = LockedSdk::lock(&sdk);
 
         let perf_quality_value = perf_quality_mode.as_perf_quality_value(upscaled_resolution);
+        unsafe { preset.apply(locked_sdk.parameters(), perf_quality_value) };
 
         let mut optimal_render_resolution = [0, 0];
         let mut min_render_resolution = [0, 0];
