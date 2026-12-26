@@ -69,8 +69,11 @@ impl DlssPerfQualityMode {
     }
 }
 
-/// Which DLSS Super Resolution model to use, a hint that NGX may override (e.g. through the
-/// NVIDIA app). See the DLSS Programming Guide for what each preset is tuned for.
+/// Which DLSS Super Resolution model to use.
+///
+/// See `$DLSS_SDK/doc/DLSS_Programming_Guide_Release.pdf` for what each preset is tuned for.
+///
+/// This is a hint that NGX may override (e.g. through the NVIDIA app).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
 pub enum DlssSuperResolutionPreset {
     /// Let DLSS decide; may change with driver or DLSS updates.
@@ -139,8 +142,11 @@ impl DlssSuperResolutionPreset {
     }
 }
 
-/// Which DLSS Ray Reconstruction model to use, a hint that NGX may override (e.g. through the
-/// NVIDIA app). See the DLSS Ray Reconstruction Integration Guide for details.
+/// Which DLSS Ray Reconstruction model to use.
+///
+/// See `$DLSS_SDK/doc/DLSS-RR Integration Guide.pdf` for details.
+///
+/// This is a hint that NGX may override (e.g. through the NVIDIA app).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
 pub enum DlssRayReconstructionPreset {
     /// Let DLSS decide; may change with driver or DLSS updates.
